@@ -34,6 +34,7 @@ Drizzle uses parameterized SQL over the existing schema. That keeps the public v
 | Server `npm test` against local PostGIS | All five passed with Redis absent, including direct view RPC fallback |
 | Server `npm test` against local PostGIS and Redis | All five passed, including the successful scheduled view flush |
 | `docker compose config --quiet` | Passed |
+| Docker image and runtime smoke | Built with the cloud CA mounted as a temporary BuildKit secret. As a non-root user, the production container returned 200 on `/health` and 404 on `/docs`. |
 
 The integration run covered stable microsecond cursors, anonymous public projection without contact fields, filtering by area and PostGIS, JWT and role rejection, owner-only mutation, report attribution, moderation, user and category lists, support ingestion and view persistence. Cloudflare, Upstash, R2, and the live Supabase project are owner smoke tests. Queued notifications publish an internal Postgres event. No external delivery service is configured.
 
