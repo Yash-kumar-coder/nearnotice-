@@ -8,6 +8,13 @@
 </IfModule>
 
 <IfModule mod_headers.c>
+  Header always set Content-Security-Policy "default-src 'self'; script-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://nominatim.openstreetmap.org https://api.nearnotice.example; img-src 'self' data: blob: https://*.supabase.co https://images.unsplash.com https://images.nearnotice.example; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none';"
+  Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+  Header always set X-Content-Type-Options "nosniff"
+  Header always set X-Frame-Options "DENY"
+  Header always set Referrer-Policy "strict-origin-when-cross-origin"
+  Header always set Permissions-Policy "camera=(), microphone=(), geolocation=(self), payment=(), usb=()"
+
   # Force correct MIME type for JavaScript and CSS modules
   <FilesMatch "\.(js|mjs)$">
     Header set Content-Type "text/javascript; charset=utf-8"
@@ -26,7 +33,7 @@
     Header set Pragma "no-cache"
     Header set Expires "0"
   </FilesMatch>
-  <FilesMatch "\.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2)$">
+  <FilesMatch "^[\w-]+-[\w-]{8}\.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2)$">
     Header set Cache-Control "max-age=31536000, immutable"
   </FilesMatch>
 </IfModule>

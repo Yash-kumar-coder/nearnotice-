@@ -63,36 +63,18 @@ export class AuthorService {
     const from = (page - 1) * limit;
     const to = from + limit - 1;
 
-    let reportedNoticeIds: string[] | null = null;
-    if (status === 'reported') {
-      try {
-        const { data: repData } = await supabase
-          .from('notice_reports')
-          .select('notice_id');
-        reportedNoticeIds = Array.from(new Set((repData || []).map((r: any) => r.notice_id)));
-        if (reportedNoticeIds.length === 0) {
-          return { notices: [], total: 0 };
-        }
-      } catch {
-        reportedNoticeIds = [];
-      }
-    }
-
+    const reportRelation = status === 'reported' ? 'notice_reports!inner' : 'notice_reports';
     let query = supabase
       .from('notices')
-      .select('id, title, body, category, status, created_at, updated_at, owner_id, contact_number, views_count, price, area_label, notice_reports(id, reason, details, status, created_at)', { count: 'exact' });
+      .select(`id, title, body, category, status, created_at, updated_at, owner_id, contact_number, views_count, price, area_label, ${reportRelation}(id, reason, details, status, created_at)`, { count: 'exact' })
+      .order('created_at', { ascending: false, referencedTable: 'notice_reports' })
+      .limit(20, { referencedTable: 'notice_reports' });
 
     if (category !== 'all') {
       query = query.eq('category', category);
     }
 
-    if (status === 'reported') {
-      if (reportedNoticeIds && reportedNoticeIds.length > 0) {
-        query = query.in('id', reportedNoticeIds);
-      } else {
-        return { notices: [], total: 0 };
-      }
-    } else if (status !== 'all') {
+    if (status !== 'all' && status !== 'reported') {
       query = query.eq('status', status);
     }
 
@@ -100,9 +82,10 @@ export class AuthorService {
       query = query.ilike('title', `%${search.trim()}%`);
     }
 
-    query = query.order('created_at', { ascending: false }).range(from, to);
+    query = query.order('created_at', { ascending: false }).order('id', { ascending: false }).range(from, to);
 
     let { data, error, count } = await query;
+    if (error && status === 'reported') throw new Error(error.message);
     if (error) {
       // Graceful fallback if notice_reports relation is not yet exposed via PostgREST
       let fallbackQuery = supabase
@@ -112,40 +95,16 @@ export class AuthorService {
       if (category !== 'all') {
         fallbackQuery = fallbackQuery.eq('category', category);
       }
-      if (status === 'reported' && reportedNoticeIds && reportedNoticeIds.length > 0) {
-        fallbackQuery = fallbackQuery.in('id', reportedNoticeIds);
-      } else if (status !== 'all' && status !== 'reported') {
-        fallbackQuery = fallbackQuery.eq('status', status);
-      }
+      if (status !== 'all') fallbackQuery = fallbackQuery.eq('status', status);
       if (search.trim()) {
         fallbackQuery = fallbackQuery.ilike('title', `%${search.trim()}%`);
       }
 
-      fallbackQuery = fallbackQuery.order('created_at', { ascending: false }).range(from, to);
+      fallbackQuery = fallbackQuery.order('created_at', { ascending: false }).order('id', { ascending: false }).range(from, to);
       const fallbackRes = await fallbackQuery;
       if (fallbackRes.error) throw new Error(fallbackRes.error.message);
       data = fallbackRes.data as any;
       count = fallbackRes.count;
-    }
-
-    // Always ensure reports are attached even if relation join returned empty
-    const noticeIds = (data || []).map((n: any) => n.id);
-    const reportsByNoticeId: Record<string, any[]> = {};
-    if (noticeIds.length > 0) {
-      try {
-        const { data: repList } = await supabase
-          .from('notice_reports')
-          .select('id, notice_id, reason, details, status, created_at')
-          .in('notice_id', noticeIds);
-        if (repList) {
-          for (const rep of repList) {
-            if (!reportsByNoticeId[rep.notice_id]) reportsByNoticeId[rep.notice_id] = [];
-            reportsByNoticeId[rep.notice_id].push(rep);
-          }
-        }
-      } catch {
-        // ignore fallback errors
-      }
     }
 
     const masked: AuthorNotice[] = (data || []).map((n: any) => {
@@ -155,9 +114,7 @@ export class AuthorService {
           ? '••••••' + n.contact_number.slice(-4)
           : '••••';
       }
-      const rawReports = Array.isArray(n.notice_reports) && n.notice_reports.length > 0
-        ? n.notice_reports
-        : (reportsByNoticeId[n.id] || []);
+      const rawReports = Array.isArray(n.notice_reports) ? n.notice_reports : [];
       return {
         id: n.id,
         title: n.title,
@@ -197,12 +154,11 @@ export class AuthorService {
    */
   static async getReportedNoticesCount(): Promise<number> {
     try {
-      const { data, error } = await supabase
-        .from('notice_reports')
-        .select('notice_id');
-      if (error || !data) return 0;
-      const uniqueIds = new Set(data.map((r: any) => r.notice_id));
-      return uniqueIds.size;
+      const { count, error } = await supabase
+        .from('notices')
+        .select('id, notice_reports!inner(id)', { count: 'exact', head: true })
+        .limit(1);
+      return error ? 0 : count ?? 0;
     } catch {
       return 0;
     }
@@ -243,7 +199,9 @@ export class AuthorService {
     const { data, error } = await supabase
       .from('categories')
       .select('*')
-      .order('sort_order', { ascending: true });
+      .order('sort_order', { ascending: true })
+      .order('id', { ascending: true })
+      .limit(100);
 
     if (error) throw new Error(error.message);
     return (data || []) as CategoryItem[];

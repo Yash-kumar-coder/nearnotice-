@@ -14,6 +14,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { apiUrl, fetchPublicFeed } from '../lib/publicFeed';
 import type { PublicNotice } from '../types/database.types';
 import { sanitizeDisplayName, humanizeAuthorName } from '../utils/author';
 import { NoticeCard } from '../components/NoticeCard';
@@ -110,7 +111,11 @@ export default function Home() {
     if (savedLat && savedLng) {
       const lat = parseFloat(savedLat);
       const lng = parseFloat(savedLng);
-      if (!isNaN(lat) && !isNaN(lng)) return { lat, lng };
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        localStorage.setItem('nearnotice_lat', lat.toFixed(2));
+        localStorage.setItem('nearnotice_lng', lng.toFixed(2));
+        return { lat: Number(lat.toFixed(2)), lng: Number(lng.toFixed(2)) };
+      }
     }
     return null;
   });
@@ -187,8 +192,8 @@ export default function Home() {
           }
           return { lat, lng };
         });
-        localStorage.setItem('nearnotice_lat', lat.toString());
-        localStorage.setItem('nearnotice_lng', lng.toString());
+        localStorage.setItem('nearnotice_lat', lat.toFixed(2));
+        localStorage.setItem('nearnotice_lng', lng.toFixed(2));
 
         try {
           const revResult = await reverseGeocode(lat, lng);
@@ -227,7 +232,9 @@ export default function Home() {
     }
   }, [handleEnableLocation]);
 
-  // Fetch notices from public_notices view using stable cursor keyset pagination
+  const nearby = apiUrl && activeTab === 'nearby' ? userCoords ?? undefined : undefined;
+
+  // Both transports use the same stable keyset ordering.
   const fetchNotices = useCallback(
     async (isInitial: boolean) => {
       // Prevent concurrent duplicate requests for subsequent pages
@@ -251,7 +258,7 @@ export default function Home() {
       isFetchingRef.current = true;
 
       try {
-        if (!isSupabaseConfigured) {
+        if (!apiUrl && !isSupabaseConfigured) {
           setNotices([]);
           setHasMore(false);
           setLoading(false);
@@ -260,65 +267,79 @@ export default function Home() {
           return;
         }
 
-        let query = supabase
-          .from('public_notices')
-          .select(PUBLIC_NOTICE_COLUMNS)
-          .abortSignal(controller.signal);
+        const fetchLegacy = async () => {
+          let query = supabase
+            .from('public_notices')
+            .select(PUBLIC_NOTICE_COLUMNS)
+            .abortSignal(controller.signal);
 
-        // Category filter
-        if (selectedCategory !== 'All') {
-          const primaryWord = selectedCategory.split(/[\s&]+/)[0]?.trim();
-          if (
-            primaryWord &&
-            primaryWord.length > 2 &&
-            primaryWord.toLowerCase() !== selectedCategory.toLowerCase()
-          ) {
+          // Category filter
+          if (selectedCategory !== 'All') {
+            const primaryWord = selectedCategory.split(/[\s&]+/)[0]?.trim();
+            if (
+              primaryWord &&
+              primaryWord.length > 2 &&
+              primaryWord.toLowerCase() !== selectedCategory.toLowerCase()
+            ) {
+              query = query.or(
+                `category.ilike.%${selectedCategory}%,category.ilike.%${primaryWord}%`
+              );
+            } else {
+              query = query.ilike('category', `%${selectedCategory}%`);
+            }
+          }
+
+          // Sanitized search filter
+          if (debouncedSearch) {
+            const safeTerm = sanitizeFilterQuery(debouncedSearch);
+            query = query.or(`title.ilike.%${safeTerm}%,body.ilike.%${safeTerm}%,area_label.ilike.%${safeTerm}%`);
+          }
+
+          // Ordering: latest first with deterministic unique ID tie-breaker
+          query = query
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: false });
+
+          // Stable Keyset Cursor Pagination (O(1) index seek)
+          if (!isInitial && cursorRef.current) {
             query = query.or(
-              `category.ilike.%${selectedCategory}%,category.ilike.%${primaryWord}%`
+              `created_at.lt.${cursorRef.current.createdAt},and(created_at.eq.${cursorRef.current.createdAt},id.lt.${cursorRef.current.id})`
             );
-          } else {
-            query = query.ilike('category', `%${selectedCategory}%`);
           }
-        }
 
-        // Sanitized search filter
-        if (debouncedSearch) {
-          const safeTerm = sanitizeFilterQuery(debouncedSearch);
-          query = query.or(`title.ilike.%${safeTerm}%,body.ilike.%${safeTerm}%,area_label.ilike.%${safeTerm}%`);
-        }
+          query = query.limit(PAGE_SIZE);
 
-        // Ordering: latest first with deterministic unique ID tie-breaker
-        query = query
-          .order('created_at', { ascending: false })
-          .order('id', { ascending: false });
+          const { data, error: queryError } = await query;
 
-        // Stable Keyset Cursor Pagination (O(1) index seek)
-        if (!isInitial && cursorRef.current) {
-          query = query.or(
-            `created_at.lt.${cursorRef.current.createdAt},and(created_at.eq.${cursorRef.current.createdAt},id.lt.${cursorRef.current.id})`
-          );
-        }
-
-        query = query.limit(PAGE_SIZE);
-
-        if (controller.signal.aborted) return;
-
-        const { data, error: queryError } = await query;
-
-        if (controller.signal.aborted) return;
-
-        if (queryError) {
-          if (
-            queryError.message?.includes('AbortError') ||
-            queryError.message?.includes('aborted') ||
-            queryError.hint?.includes('aborted')
-          ) {
-            return;
+          if (queryError) {
+            if (
+              queryError.message?.includes('AbortError') ||
+              queryError.message?.includes('aborted') ||
+              queryError.hint?.includes('aborted')
+            ) {
+              throw new DOMException('Request aborted', 'AbortError');
+            }
+            throw queryError;
           }
-          throw queryError;
-        }
 
-        const rows = (data as PublicNotice[]) || [];
+          const rows = (data as PublicNotice[] | null) ?? [];
+          const last = rows.at(-1);
+          return { data: rows, nextCursor: rows.length === PAGE_SIZE && last
+            ? { createdAt: last.created_at, id: last.id } : null };
+
+
+        };
+
+        const { data: rows, nextCursor } = apiUrl
+          ? await fetchPublicFeed({
+            limit: PAGE_SIZE,
+            category: selectedCategory === 'All' ? undefined : selectedCategory,
+            search: debouncedSearch,
+            cursor: cursorRef.current,
+            nearby,
+          }, controller.signal)
+          : await fetchLegacy();
+        if (controller.signal.aborted) return;
 
         // Note: public_notices view already joins profiles and projects safe author_name,
         // eliminating N+1 secondary queries to profiles table.
@@ -374,12 +395,8 @@ export default function Home() {
           });
         }
 
-        setHasMore(rows.length === PAGE_SIZE);
-
-        if (rows.length > 0) {
-          const lastItem = rows[rows.length - 1];
-          cursorRef.current = { createdAt: lastItem.created_at, id: lastItem.id };
-        }
+        setHasMore(nextCursor !== null);
+        cursorRef.current = nextCursor;
       } catch (err: unknown) {
         if (controller.signal.aborted) return;
         const msg = (err as { message?: string })?.message || '';
@@ -401,7 +418,7 @@ export default function Home() {
         }
       }
     },
-    [selectedCategory, debouncedSearch, user]
+    [selectedCategory, debouncedSearch, user, nearby]
   );
 
   // Refetch on filter / search changes
@@ -428,8 +445,9 @@ export default function Home() {
     };
   }, [hasMore, loading, loadingMore, fetchNotices]);
 
-  // Gentle background geocoding for legacy posts that may not have coordinates in database
+  // Preserve legacy nearby sorting during the flag-off rollout.
   useEffect(() => {
+    if (apiUrl) return;
     const unlocated = notices.filter(
       (n) => (n.latitude == null || n.longitude == null) && n.area_label?.trim()
     );
@@ -531,7 +549,7 @@ export default function Home() {
           className="bg-amber-500 text-white text-xs font-semibold px-4 py-2 flex items-center justify-center gap-2 sticky top-0 z-40"
         >
           <WifiOff size={14} aria-hidden="true" />
-          <span>You are currently offline. Showing cached notices.</span>
+          <span>You are currently offline.</span>
         </div>
       )}
 

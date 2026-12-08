@@ -58,7 +58,9 @@ export default function AuthorUsers() {
         .from('notices')
         .select('id, title, body, category, status, created_at, owner_id')
         .eq('owner_id', user.id)
-        .order('created_at', { ascending: false });
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .limit(100);
 
       if (qErr) throw qErr;
 

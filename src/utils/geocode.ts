@@ -1,3 +1,4 @@
+import { apiUrl } from '../lib/publicFeed';
 import { calculateDistance } from './distance';
 
 // Use OpenStreetMap Nominatim API for geocoding and location suggestions
@@ -111,8 +112,16 @@ export function getCachedReverseGeocode(
     if (raw) {
       const parsed = JSON.parse(raw) as CachedReverseGeocodeEntry;
       if (isEntryValid(parsed)) {
-        inMemoryRevGeoCache = parsed;
-        return parsed;
+        // Scrub exact coordinates written by older clients without resetting expiry.
+        inMemoryRevGeoCache = {
+          ...parsed,
+          latitude: Number(parsed.latitude.toFixed(2)),
+          longitude: Number(parsed.longitude.toFixed(2)),
+        };
+        if (parsed.latitude !== inMemoryRevGeoCache.latitude || parsed.longitude !== inMemoryRevGeoCache.longitude) {
+          localStorage.setItem(REVERSE_GEOCODE_CACHE_KEY, JSON.stringify(inMemoryRevGeoCache));
+        }
+        return inMemoryRevGeoCache;
       }
     }
   } catch {
@@ -133,8 +142,8 @@ export function cacheReverseGeocode(
   if (typeof window === 'undefined') return;
   const entry: CachedReverseGeocodeEntry = {
     ...data,
-    latitude: lat,
-    longitude: lng,
+    latitude: Number(lat.toFixed(2)),
+    longitude: Number(lng.toFixed(2)),
     timestamp: Date.now(),
   };
   inMemoryRevGeoCache = entry;
@@ -191,12 +200,12 @@ export async function reverseGeocode(
   const fetchPromise = (async () => {
     try {
       const response = await fetch(
-        `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=json`,
+        apiUrl ? `${apiUrl}/geocode?lat=${lat.toFixed(3)}&lng=${lng.toFixed(3)}`
+          : `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=json`,
         {
           signal,
           headers: {
             'Accept-Language': 'en',
-            'User-Agent': 'NearNotice/1.0',
           },
         }
       );
@@ -319,13 +328,11 @@ export async function geocode(locationName: string): Promise<GeocodeResult | nul
 
   try {
     const response = await fetch(
-      `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(
-        query
-      )}&limit=1&addressdetails=1`,
+      apiUrl ? `${apiUrl}/geocode?q=${encodeURIComponent(query)}`
+        : `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&limit=1&addressdetails=1`,
       {
         headers: {
           'Accept-Language': 'en',
-          'User-Agent': 'NearNotice/1.0',
         },
       }
     );
@@ -333,8 +340,8 @@ export async function geocode(locationName: string): Promise<GeocodeResult | nul
     if (!response.ok) return null;
     const data = await response.json();
 
-    if (Array.isArray(data) && data.length > 0) {
-      const first = data[0];
+    const first = apiUrl ? data : Array.isArray(data) ? data[0] : null;
+    if (first) {
       const lat = parseFloat(first.lat);
       const lon = parseFloat(first.lon);
 
@@ -378,6 +385,7 @@ export async function fetchLocationSuggestions(
   query: string,
   signal?: AbortSignal
 ): Promise<LocationSuggestion[]> {
+  if (apiUrl) return []; // Public Nominatim permits submitted lookups, not autocomplete.
   const trimmed = query?.trim();
   if (!trimmed || trimmed.length < 2) return [];
 
@@ -395,7 +403,6 @@ export async function fetchLocationSuggestions(
         signal,
         headers: {
           'Accept-Language': 'en',
-          'User-Agent': 'NearNotice/1.0',
         },
       }
     );
