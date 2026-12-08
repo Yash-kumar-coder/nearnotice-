@@ -202,10 +202,12 @@ describe('Geocode Utility Tests', () => {
       expect(result?.longitude).toBe(85.123);
       expect(fetchSpy).toHaveBeenCalledTimes(1);
 
-      // Verify request sent compliant headers
+      // Verify the browser request and rounded persistent location.
       const [calledUrl, calledOpts] = fetchSpy.mock.calls[0];
       expect(calledUrl).toContain('lat=25.612');
-      expect((calledOpts as any)?.headers?.['User-Agent']).toBe('NearNotice/1.0');
+      expect(calledOpts?.headers).toEqual({ 'Accept-Language': 'en' });
+      const persisted = JSON.parse(localStorage.getItem('nearnotice_revgeo_cache')!);
+      expect(persisted).toMatchObject({ latitude: 25.61, longitude: 85.12 });
     });
 
     it('returns cached result without network request when within 1.5 km and under 6 hours', async () => {

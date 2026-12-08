@@ -27,6 +27,11 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'jsdom',
+    env: {
+      VITE_SUPABASE_URL: 'https://nearnotice-test.invalid',
+      VITE_SUPABASE_ANON_KEY: 'test-publishable-key',
+      VITE_API_URL: '',
+    },
     setupFiles: ['./src/test/setup.ts'],
     include: ['src/**/*.{test,spec}.{ts,tsx}'],
   },
