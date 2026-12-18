@@ -17,46 +17,60 @@ TEST_DATABASE_URL=postgresql://postgres:local-nearnotice@127.0.0.1:5432/nearnoti
 TEST_REDIS_URL=redis://127.0.0.1:6379/14 npm test
 ```
 
-## 1. Prepare the existing database and launch the API
+## Local capacity rehearsal
 
-1. Back up PostgreSQL and record the current migration version. Verify all forward migrations through `20261019000012` are present. The repository contains a historical `*_rollback.sql` beside the forward files with a duplicate version prefix. Treat it as an emergency rollback script and exclude it from replay. Use the project's approved migration workflow to apply only `20261208151431_near_notice_backend.sql`.
-2. Rehearse on a sanitized copy of production. Check existing notice categories, areas, phone lengths and contact types, report status/reason/details, and support field lengths against the new constraints. Review any exceptions before cutover. `NOT VALID` preserves historical rows but PostgreSQL still enforces the checks when a row is written, including updates made by the view flush. Schedule the generated geography column and index build for a maintenance window if the rehearsal shows meaningful write blocking.
-3. Use Supabase's PgBouncer-compatible transaction pooler URL with verified TLS. Use a dedicated backend login where the project's permissions allow it. It needs membership in `authenticated` for transaction-local RLS and explicit grants for its privileged operations. Those are the public projection, profile/role lookup, auth user directory columns, targeted profile and view/geocode updates, the existing view RPC, audit insertion and the private flush marker. A login running those privileged paths needs an appropriate RLS exemption or direct policies for that login. Keep the pool URL in the server secret store. Start with `DB_POOL_MAX=10` per replica and size the sum below the project connection budget. Drizzle uses unnamed parameterized queries and the API scopes impersonation to a transaction.
-4. Host the server in Mumbai or Singapore, choosing the region with the lowest measured latency to the existing database. Use the same Supabase Auth URL the frontend uses. Set the JWKS URL if the default needs an override. For a legacy HS256 project, set `SUPABASE_JWT_SECRET` instead. Keep cross-origin access restricted to actual frontend origins. Configure the exact trusted hop count only behind a network-restricted origin and a proxy that overwrites forwarded client IP headers.
-5. Set `REDIS_URL` to the dedicated Upstash Redis TLS TCP endpoint. Provision capacity and connections for ioredis, BullMQ's workers and scheduler. Use persistent Redis with eviction disabled. Keep one Redis namespace per independent API environment because the view flush shares a marker with its Postgres database.
-6. Verify health, a sample feed/detail, a legitimate Supabase user token, an invalid token, owner-vs-other writes, author access, and Redis-backed views. Keep `VITE_API_URL` empty during this step. Cloudflare and R2 can be staged independently.
+Use a fresh Compose project with loopback ports free. Run tests before seeding. With Node 24, Docker Compose and k6 1.3 installed, from the root:
 
-**Rollback** — Stop or roll back the API instance. The additive SQL can stay in place. If an insert policy or constraint causes a production regression, remove the specific new policy or constraint after review. Drain pending view work before removing the private flush marker or disconnecting Redis.
+```sh
+npm ci && npm --prefix server ci
+docker compose up -d --wait postgres redis
+TEST_DATABASE_URL=postgresql://postgres:local-nearnotice@127.0.0.1:5432/nearnotice TEST_REDIS_URL=redis://127.0.0.1:6379/14 npm --prefix server test
+docker compose exec -T postgres psql -U postgres -d nearnotice -v ON_ERROR_STOP=1 < server/local/seed.sql
+NODE_ENV=production TRUST_PROXY_HOPS=1 DATABASE_URL=postgresql://postgres:local-nearnotice@127.0.0.1:5432/nearnotice REDIS_URL=redis://127.0.0.1:6379/4 SUPABASE_URL=http://127.0.0.1:54321 node -e "require('./server/dist/src/main').createApp().then(app=>app.listen(3000,'127.0.0.1'))"
+# Second shell
+curl -f http://127.0.0.1:3000/ready
+k6 run -e SPIKE=1 server/local/load.js
+k6 run server/local/load.js
+k6 run -e SPIKE=1 server/local/load.js
+curl -f http://127.0.0.1:3000/ready
+docker compose exec -T postgres psql -U postgres -d nearnotice -c 'select sum(views_count) from notices'
+```
 
-## 2. Enable the feed flag and Cloudflare
+Allow 15–30 seconds for counts to settle. Never expose this proxy simulation. Each iteration sends one request, cycling 60% feed, 20% search, 15% detail and 5% anonymous view POSTs. The 4,093 simulated IPs still hit the real limits. One hot feed, one search and 100 detail IDs favor cache hits. No CDN, WAN, TLS, login, upload, personalized geo query or notice creation is measured. Repeat with real traffic diversity, a separate generator, quota monitoring and a sustained soak before accepting a server.
 
-1. Set `VITE_API_URL` to the API origin for the Vercel build. Replace `https://api.nearnotice.example` in all four header files with the selected API origin. Add the real R2 public host in place of `https://images.nearnotice.example` if it is used. Static deploy headers cannot interpolate a Vite variable. The legacy Nominatim allowlist entry supports the empty-flag build. Remove it after the legacy paths retire.
-2. Configure Cloudflare to honor origin cache headers. Allow caching only for successful unauthenticated `GET /feed` without a Cookie, Authorization, or geographic coordinates. Use the full query string, including filters and cursor. Account for `Origin` in the cache key or ensure the CDN sets a single fixed permitted origin from an allowlist. Bypass other routes, error responses, requests carrying credentials and location-bearing queries. Keep logs for these queries minimized and access controlled.
-3. Confirm repeat requests show Cloudflare cache hits for the same public request and isolated responses across filters and origins. Confirm `/notices/:id`, protected paths, `/geocode` and coordinate-filtered feed requests return `no-store`. Expect up to about 45 seconds of normal Redis/CDN staleness. Purge the affected feed cache for urgent moderation.
-4. Check search, category tabs, cursor pagination and nearby results. The API uses PostGIS for a 25 km nearby radius (configurable per request). The API-enabled build uses submitted or reverse geocoding through the proxy and uses stored feed area labels. Public Nominatim policy prohibits autocomplete. The flag-enabled build resolves manually entered areas on submission/blur and keeps the existing form design.
+## Future rollout checklist
 
-**Rollback** — Clear `VITE_API_URL` and roll back to the previous frontend artifact. Disable the Cloudflare feed rule and purge its cached responses. Restore the legacy CSP entry if it was removed.
+1. Rehearse against a sanitized copy. Back up and check migration history. PostGIS through 20261208151431 is already reported applied. Never replay historical rollback files. Hold 20261218000001 until step 6. Check that the backend login can assume authenticated for transaction-local RLS, read public projections, profiles, roles and required auth directory columns, insert reports/tickets and audit events, return ticket IDs, update profiles, views and geocodes, and use nn_private.view_flush. Grant privileged access only to this server login with appropriate RLS policies. Confirm both browser roles lack direct submission rights after migration.
+2. Use one small Singapore Linux host with Docker and a TLS reverse proxy. Keep secrets in a mode 600 file /etc/nearnotice.env. Set NODE_ENV=production, PORT=3000, ENABLE_DOCS=false, DATABASE_URL (Supabase transaction pooler with verified TLS), DB_POOL_MAX=10, SUPABASE_URL, CORS_ORIGINS (single frontend origin), TRUST_PROXY_HOPS=1, NOMINATIM_USER_AGENT (real contact) and REDIS_URL. Asymmetric JWTs use the default JWKS or SUPABASE_JWKS_URL. Only legacy HS256 needs SUPABASE_JWT_SECRET. Optional API uploads require SUPABASE_STORAGE_KEY or all of R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET and R2_PUBLIC_URL. Browser uploads still use Supabase.
+3. For the Upstash free-tier trial choose a dedicated nearby Redis database, persistence on, eviction off. Copy its TCP rediss URL, never REST. Verify BullMQ scheduler, blocking commands, Lua, TLS, connection limits and pending view recovery on staging. Stop if unsupported. Production requires shared Redis. Even idle BullMQ polls consume commands. Each origin request uses at least one limiter command, with cache reads and writes additional. At 50 views/s alone, 4.32 million views/day each need two limiter calls and a buffer increment. Free quotas and ₹500/month cannot be assumed to sustain peak traffic. Check current limits and alerts first. If insufficient, re-evaluate local persistent noeviction Redis on the same host with backups and memory limits or budget separately before launch.
+4. From the reviewed commit run the following on that future host. Keep the previous image tag. For upgrades start a second container on 127.0.0.1:3001 and switch proxy upstream only when ready.
 
-## 3. Move the remaining browser paths
+```sh
+docker build -t nearnotice:$(git rev-parse --short HEAD) server
+docker run -d --name nearnotice --restart unless-stopped --env-file /etc/nearnotice.env -p 127.0.0.1:3000:3000 nearnotice:$(git rev-parse --short HEAD)
+curl -fsS http://127.0.0.1:3000/health
+curl -fsS http://127.0.0.1:3000/ready
+curl -fsS 'http://127.0.0.1:3000/feed?limit=1'
+```
 
-Switch one feature at a time to the API using the existing Supabase access token. Cover notice creation/edit/delete, public detail and view tracking, reports, support and author pages. Preserve or explicitly replace legacy guest report/support access before switching those forms. Browser bookmarks remain local. Keep the contact-reveal RPC and its email-confirmation/audit rules until its replacement is verified. Port profile, category bootstrap and analytics reads before retiring the corresponding Data API grants.
+5. Restrict origin HTTPS to Cloudflare IP ranges, use Full (strict), and overwrite X-Forwarded-For with CF-Connecting-IP at the trusted reverse proxy. Restrict probes to internal monitors. Cache Rules on the API host should bypass by default. Make only anonymous GET /feed without lat or lng and GET /notices/{uuid} eligible, with no Cookie or Authorization, no other subpaths, full query string in key and one allowed frontend origin. Respect origin Cache-Control including no-store and error responses. Never force an edge TTL. Redis lasts 15s, edge s-maxage 20s plus 10s stale revalidation. Allow up to 45s staleness and purge Redis keys and edge entries for urgent removals. Check repeat HIT, personalized BYPASS, CORS and no cached errors. Keep docs disabled. Monitor /health for process life and /ready for DB and Redis. Collect Pino status, responseTime, request ID and error events, worker failures, queue lag and Redis quota. Alert on 5xx, 429 spikes, stale view batches, readiness failures and p95/error budget breaches.
+6. Keep VITE_API_URL empty until staging passes. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY (or VITE_SUPABASE_PUBLISHABLE_KEY), VITE_CAPTCHA_SITE_KEY for Turnstile and optional VITE_IMAGE_ORIGIN for R2. Register frontend domains, configure the secret in Supabase Auth, and enable provider enforcement only once the challenge build is available. Verify sign-in, signup, reset, resend and author login. For cutover set VITE_API_URL to the HTTPS API origin and run npm run build. Use dist/_headers or dist/.htaccess directly. For Vercel use the generated vercel.json.local as --local-config with prebuilt deployment, or firebase.json.local via --config for Firebase. Check deployed CSP before shifting traffic. Verify feed/search/detail, private draft access, guest rejection, authenticated report and ticket submission, view flush and limits. Then apply just 20261218000001_api_submissions.sql via the approved SQL runner. Repeat the checks including direct denial. Old clients will lose those writes. Account for cached PWA clients.
+7. Roll back the proxy to the previous compatible API and frontend together, bypass and purge the edge cache, drain BullMQ before shutdown and retain Redis. Before revocation, clearing VITE_API_URL restores the legacy path. After revocation keep the API flag for submissions or accept unavailable reports, tickets and counts. Never reopen anonymous grants automatically. Retain Turnstile support while Supabase requires it. For HA share Redis and the same primary flush marker, split the pool budget, and route only lag-tolerant public selects to a replica later.
 
-For images, keep old Supabase URLs readable. With the server-side Supabase Storage key the upload endpoint writes to the existing `notice-images` bucket. Configure R2 credentials, the bucket and public media origin to switch future API uploads. The API returns a WebP URL and a thumbnail URL. Under Redis the thumbnail is eventually available after the worker runs. Track queue failures and clean up unused uploads through a retention policy. Publish jobs emit an internal PostgreSQL notification containing the notice ID. Connect a delivery consumer if a product notification channel is required.
+## Scope
 
-**Rollback** — Switch the affected UI path back to Supabase and keep its required grants until the feature has stabilized. For an image rollback, revert the write adapter and keep both public media origins and stored URLs readable.
+Public feed, detail, geocode, rate-limited views, signed-in reports and support use the flag. Help reports create one support ticket. The detail form creates a moderation report. Other owner, contact, admin and storage flows keep Supabase RLS. The staged API notice routes still enqueue geocoding and PostgreSQL notifications and the image route queues a thumbnail. Browser writes do not trigger API jobs. A PostgreSQL notification is only a signal for listeners, with no durable delivery guarantee.
 
-## 4. Reduce direct Supabase access to Auth and PostgreSQL
+## Local results, 18 December 2026
 
-After confirming production traffic no longer uses each browser Data API operation, revoke its anonymous/authenticated grants or RPC execution with a separately reviewed migration. Remove the corresponding frontend CSP exceptions only after traffic confirms those services are retired. Keep existing RLS and verify critical actions as authenticated, as anonymous and as an administrator. Existing media needs its original public URLs or a verified migration with redirects.
+Node 24.22.3, k6 1.3.0, local PostGIS 17 and Redis 7.4, 1,000 seeded notices. The generator and API shared a two-CPU quota. Times are p95 milliseconds. Dropped arrivals never became HTTP requests.
 
-**Rollback** — Restore only the previous grants needed by the affected legacy feature, roll back that feature's Vercel build, and retain RLS.
+| Run | Requests | req/s | Feed | Search | Detail | View | HTTP failures | Drops |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cold 5s at 3k | 14,059 | 2,809.76 | 111.87 | 113.07 | 142.91 | 136.28 | 0 | 944 |
+| 30s at 1k | 30,001 | 999.95 | 2.67 | 2.42 | 2.98 | 2.93 | 0 | 0 |
+| Warm 5s at 3k | 15,001 | 2,999.08 | 18.34 | 17.01 | 21.10 | 23.33 | 0 | 0 |
 
-## Owner-only checklist
+The cold run exhausted 400 VUs with requests taking up to 1s. It failed the feed and drop thresholds. Readiness passed after both spikes. Cold startup, cache misses and shared CPU are confounded. Before coalescing identical reads, a cold spike dropped 4,456 and timed out 128 requests. A spike overlapping typechecking dropped 4,690. Earlier runs with 160 preallocated VUs dropped 73 at steady load and 16 at spike load. Prewarm the public paths before sending traffic. Retest cold starts separately. These short tests establish local behavior only.
 
-- [ ] Rehearse, back up and apply the new migration to the existing Supabase Postgres project.
-- [ ] Provision the transaction pooler login, Upstash Redis and server hosting in Mumbai or Singapore.
-- [ ] Store PgBouncer, Redis, Supabase signing, Storage and R2 credentials in the server secret store.
-- [ ] Configure the Cloudflare API DNS/TLS, origin restriction, cache rule, cache key and purge process.
-- [ ] Create the R2 bucket, object-scoped credential and public media domain when ready to switch uploads.
-- [ ] Configure Vercel CORS/CSP origins and enable the flag only after staging smoke tests. The implementation branch disables Vercel Git deployments.
-- [ ] Monitor pool saturation, cache hit rate, p95 latency, Redis memory, queue failures and moderation visibility.
+Lint uses ESLint bulk suppressions for 153 existing findings by file and rule. Run npm run lint -- --no-suppressions to inspect the debt and prune suppressions as fixes land.

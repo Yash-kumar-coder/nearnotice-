@@ -102,13 +102,6 @@ class NoticesController {
     if (!rowCount) throw new NotFoundException();
   }
 
-  @Post(':id/view')
-  @Rate('notice-view', 45)
-  @HttpCode(HttpStatus.ACCEPTED)
-  async view(@Param('id', new Validate(idSchema)) id: string) {
-    await this.jobs.view(id);
-  }
-
   @Post('images')
   @Rate('notice-image', 8)
   @ApiConsumes('multipart/form-data')
@@ -122,5 +115,17 @@ class NoticesController {
   }
 }
 
-@Module({ imports: [AuthModule, JobsModule], controllers: [NoticesController] })
+@Controller('notices')
+class ViewsController {
+  constructor(private readonly jobs: Jobs) {}
+
+  @Post(':id/view')
+  @Rate('notice-view', 45)
+  @HttpCode(HttpStatus.ACCEPTED)
+  async view(@Param('id', new Validate(idSchema)) id: string) {
+    await this.jobs.view(id);
+  }
+}
+
+@Module({ imports: [AuthModule, JobsModule], controllers: [NoticesController, ViewsController] })
 export class NoticesModule {}
