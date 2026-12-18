@@ -161,6 +161,9 @@ describe('NoticeDetails - View counting and RPC security', () => {
     });
 
     // Submit report
+    vi.spyOn(supabase.auth, "getSession").mockResolvedValueOnce({
+      data: { session: { user: { id: "reporter" } } }, error: null,
+    } as Awaited<ReturnType<typeof supabase.auth.getSession>>);
     const submitBtn = screen.getByRole('button', { name: /submit report/i });
     fireEvent.click(submitBtn);
 

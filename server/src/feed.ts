@@ -54,11 +54,30 @@ export class FeedController {
   async feed(@Query(new Validate(feedQuery)) q: z.output<typeof feedQuery>, @Res({ passthrough: true }) res: Response) {
     const shared = q.lat === undefined && !res.req.get('authorization') && !res.req.get('cookie');
     const key = 'nn:feed:v1:' + createHash('sha256').update(JSON.stringify(q)).digest('hex');
-    const cached = shared ? await cacheRead(this.infra, key) : null;
-    if (cached) {
-      res.set('Cache-Control', 'public, s-maxage=20, stale-while-revalidate=10');
-      return JSON.parse(cached) as unknown;
-    }
+    return this.read(shared, key, res, () => this.queryFeed(q));
+  }
+
+  // Only coalesce concurrent misses on this replica. Redis owns the cached data.
+  private readonly pending = new Map<string, Promise<unknown>>();
+
+  private async read(shared: boolean, key: string, res: Response, load: () => Promise<unknown>) {
+    if (!shared) return load();
+    res.set('Cache-Control', 'public, s-maxage=20, stale-while-revalidate=10');
+    const existing = this.pending.get(key);
+    if (existing) return existing;
+    const task = (async () => {
+      const cached = await cacheRead(this.infra, key);
+      if (cached) return JSON.parse(cached) as unknown;
+      const result = await load();
+      await cacheWrite(this.infra, key, result, 15);
+      return result;
+    })();
+    this.pending.set(key, task);
+    try { return await task; }
+    finally { this.pending.delete(key); }
+  }
+
+  private async queryFeed(q: z.output<typeof feedQuery>) {
     const filters: SQL[] = [sql`true`];
     if (q.category) {
       const primary = q.category.split(/[\s&]+/)[0];
@@ -92,21 +111,20 @@ export class FeedController {
     `);
     const data = rows.slice(0, q.limit);
     const last = data.at(-1);
-    const result = { data, nextCursor: rows.length > q.limit && last ? { createdAt: last.created_at, id: last.id } : null };
-    if (shared) {
-      await cacheWrite(this.infra, key, result, 15);
-      res.set('Cache-Control', 'public, s-maxage=20, stale-while-revalidate=10');
-    }
-    return result;
+    return { data, nextCursor: rows.length > q.limit && last ? { createdAt: last.created_at, id: last.id } : null };
   }
 
   @Get('notices/:id')
-  async detail(@Param('id', new Validate(idSchema)) id: string) {
-    const { rows: [notice] } = await this.infra.db.execute(sql`
-      select ${publicColumns} from public.public_notices v where v.id = ${id}
-    `);
-    if (!notice) throw new NotFoundException();
-    return notice;
+  async detail(@Param('id', new Validate(idSchema)) id: string, @Res({ passthrough: true }) res: Response) {
+    const shared = !res.req.get('authorization') && !res.req.get('cookie');
+    const key = 'nn:detail:v1:' + id;
+    return this.read(shared, key, res, async () => {
+      const { rows: [notice] } = await this.infra.db.execute(sql`
+        select ${publicColumns} from public.public_notices v where v.id = ${id}
+      `);
+      if (!notice) throw new NotFoundException();
+      return notice;
+    });
   }
 }
 

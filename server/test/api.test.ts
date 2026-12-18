@@ -171,7 +171,7 @@ test('Postgres-backed feed, ownership, views, moderation and RLS', { skip: !data
     sql`insert into public.notice_reports(notice_id,reporter_id,reason)
       values (${noticeId}, ${other}, 'forged identity')`,
   )));
-  assert.equal((await send(`/notices/${noticeId}/view`, { method: 'POST', token: ownerToken })).status, 202);
+  assert.equal((await send(`/notices/${noticeId}/view`, { method: 'POST' })).status, 202);
   const deadline = Date.now() + (redis ? 20000 : 100);
   for (;;) {
     const value = (await infra.pool.query('select views_count from public.notices where id=$1', [noticeId])).rows[0].views_count;
@@ -180,4 +180,56 @@ test('Postgres-backed feed, ownership, views, moderation and RLS', { skip: !data
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   assert.equal((await send(`/notices/${noticeId}`, { method: 'DELETE', token: ownerToken })).status, 204);
+});
+
+test('readiness checks dependencies and never caches', async () => {
+  const response = await send('/ready');
+  assert.equal(response.status, database ? 200 : 503);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+});
+
+test('browser roles cannot bypass submission limits', { skip: !database }, async () => {
+  for (const role of ['anon', 'authenticated']) {
+    const { rows } = await infra.pool.query(`select
+      has_table_privilege($1, 'public.notice_reports', 'insert') as report,
+      has_table_privilege($1, 'public.support_tickets', 'insert') as ticket,
+      has_function_privilege($1, 'public.increment_notice_views(uuid)', 'execute') as views`, [role]);
+    assert.deepEqual(rows[0], { report: false, ticket: false, views: false });
+  }
+});
+
+test('normalized geocoding hits Redis across instances', { skip: !redis }, async (t) => {
+  const { Geocoding } = await import('../src/jobs.js');
+  const place = { lat: '10', lon: '11', display_name: area };
+  const provider = t.mock.method(globalThis, 'fetch', async () => Response.json([place]));
+  assert.deepEqual(await new Geocoding(infra).lookup({ q: area }), place);
+  assert.deepEqual(await new Geocoding(infra).lookup({ q: area.toUpperCase() }), place);
+  assert.equal(provider.mock.callCount(), 1);
+});
+
+test('R2 transport receives resized WebP and thumbnail', async (t) => {
+  const { NoticeImages } = await import('../src/jobs.js');
+  const { S3Client, PutObjectCommand } = await import('@aws-sdk/client-s3');
+  const sharp = (await import('sharp')).default;
+  const objects = new Map<string, Buffer>();
+  t.mock.method(S3Client.prototype, 'send', async (command: { input: { Key: string } }) => {
+    const key = command.input.Key;
+    if (command instanceof PutObjectCommand) {
+      assert.equal(command.input.ContentType, 'image/webp');
+      objects.set(key, command.input.Body as Buffer);
+      return {};
+    }
+    return { Body: { transformToByteArray: () => objects.get(key) } };
+  });
+  const settings = { R2_ACCOUNT_ID: 'a'.repeat(32), R2_PUBLIC_URL: 'https://images.test.invalid',
+    R2_ACCESS_KEY_ID: 'test', R2_SECRET_ACCESS_KEY: 'test', R2_BUCKET: 'test' };
+  const images = new NoticeImages({ config: { get: (key: keyof typeof settings) => settings[key] } } as unknown as Infra);
+  const image = await sharp({ create: { width: 1800, height: 900, channels: 3, background: 'red' } }).png().toBuffer();
+  const { key } = await images.upload(owner, image);
+  await images.thumbnail(key);
+  for (const [suffix, width] of [['.webp', 1600], ['-thumb.webp', 320]] as const) {
+    const metadata = await sharp(objects.get(key + suffix)).metadata();
+    assert.equal(metadata.format, 'webp');
+    assert.equal(metadata.width, width);
+  }
 });

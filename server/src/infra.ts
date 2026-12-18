@@ -34,7 +34,8 @@ const configSchema = z.object({
 }).refine((v) => {
   const r2 = [v.R2_ACCOUNT_ID, v.R2_ACCESS_KEY_ID, v.R2_SECRET_ACCESS_KEY, v.R2_BUCKET, v.R2_PUBLIC_URL];
   return r2.every(Boolean) || r2.every((entry) => !entry);
-}, 'Configure all R2 settings together');
+}, 'Configure all R2 settings together').refine((v) => v.NODE_ENV !== 'production' || v.REDIS_URL,
+  'Production requires shared Redis');
 
 type Settings = z.infer<typeof configSchema>;
 
@@ -55,7 +56,7 @@ export class Infra implements OnApplicationShutdown {
     this.db = drizzle(this.pool);
     const redisUrl = config.get('REDIS_URL', { infer: true });
     if (redisUrl) {
-      this.redis = new Redis(redisUrl, { enableOfflineQueue: false, maxRetriesPerRequest: 1, connectTimeout: 3000 });
+      this.redis = new Redis(redisUrl, { enableOfflineQueue: false, maxRetriesPerRequest: 1, connectTimeout: 3000, commandTimeout: 2000 });
       this.redis.on('error', () => {});
     }
   }

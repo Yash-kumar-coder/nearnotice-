@@ -1,3 +1,4 @@
+import { captchaToken as verify } from '../../lib/captcha';
 import { supabase } from '../../lib/supabase';
 import type {
   Session,
@@ -51,7 +52,7 @@ export const authService = {
       password,
       options: {
         emailRedirectTo: redirectTo,
-        captchaToken,
+        captchaToken: captchaToken ?? await verify(),
         data: displayName
           ? { display_name: displayName.trim(), full_name: displayName.trim() }
           : undefined,
@@ -73,7 +74,7 @@ export const authService = {
       email: cleanEmail,
       password,
       options: {
-        captchaToken,
+        captchaToken: captchaToken ?? await verify(),
       },
     });
 
@@ -90,7 +91,7 @@ export const authService = {
 
     const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
       redirectTo,
-      captchaToken,
+      captchaToken: captchaToken ?? await verify(),
     });
 
     if (error) {
@@ -119,7 +120,7 @@ export const authService = {
       email: cleanEmail,
       options: {
         emailRedirectTo: redirectTo,
-        captchaToken,
+        captchaToken: captchaToken ?? await verify(),
       },
     });
 

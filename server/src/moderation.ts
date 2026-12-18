@@ -37,11 +37,11 @@ class ReportsController {
   @Rate('report', 5)
   @BodyDocs(reportBody)
   async create(@Req() req: UserRequest, @Body(new Validate(reportBody)) input: z.output<typeof reportBody>) {
-    const { rowCount } = await this.infra.asUser(req.user.id, (tx) => tx.execute(sql`
+    const { rowCount } = await this.infra.db.execute(sql`
       insert into public.notice_reports (notice_id, reporter_id, reason, details)
       select id, ${req.user.id}, ${input.reason}, ${input.details ?? null}::text
       from public.public_notices where id = ${input.notice_id}
-    `));
+    `);
     if (!rowCount) throw new NotFoundException();
     return { accepted: true };
   }
@@ -58,12 +58,12 @@ class SupportController {
   @Rate('support', 5)
   @BodyDocs(supportBody)
   async create(@Req() req: UserRequest, @Body(new Validate(supportBody)) input: z.output<typeof supportBody>) {
-    const { rows: [row] } = await this.infra.asUser(req.user.id, (tx) => tx.execute(sql`
+    const { rows: [row] } = await this.infra.db.execute(sql`
       insert into public.support_tickets (type, name, email, phone, subject, message, target_id, target_type, reason, user_id)
       values (${input.type}, ${input.name ?? null}, ${input.email ?? null}, ${input.phone ?? null}, ${input.subject ?? null},
         ${input.message}, ${input.target_id ?? null}, ${input.target_type ?? null}, ${input.reason ?? null}, ${req.user.id})
       returning id
-    `));
+    `);
     return row;
   }
 }

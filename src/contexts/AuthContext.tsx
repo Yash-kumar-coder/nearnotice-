@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useMemo } from 'react';
+import React, { createContext, useContext, useEffect, useState, useMemo, useCallback } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { authService } from '../features/auth/authService';
@@ -134,7 +134,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const refreshSession = async () => {
+  const refreshSession = useCallback(async () => {
     try {
       const activeUser = await authService.getUser();
       const activeSession = await authService.getSession();
@@ -147,13 +147,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(null);
       setStatus('unauthenticated');
     }
-  };
+  }, []);
 
-  const updateDisplayName = async (displayName: string) => {
+  const updateDisplayName = useCallback(async (displayName: string) => {
     const updatedUser = await authService.updateDisplayName(displayName);
     setUser(updatedUser);
     await refreshSession();
-  };
+  }, [refreshSession]);
 
   const contextValue = useMemo<AuthContextValue>(
     () => ({
@@ -165,7 +165,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       refreshSession,
       updateDisplayName,
     }),
-    [session, user, status]
+    [session, user, status, refreshSession, updateDisplayName]
   );
 
   return <AuthContext.Provider value={contextValue}>{children}</AuthContext.Provider>;

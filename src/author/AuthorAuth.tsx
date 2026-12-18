@@ -1,3 +1,4 @@
+import { captchaToken } from '../lib/captcha';
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
@@ -27,6 +28,7 @@ export default function AuthorAuth({ onSuccess }: AuthorAuthProps) {
       const { error } = await supabase.auth.signInWithPassword({
         email: email.trim(),
         password,
+        options: { captchaToken: await captchaToken() },
       });
 
       if (error) {

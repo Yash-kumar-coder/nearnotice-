@@ -42,6 +42,7 @@ export class Limits implements CanActivate {
 
   async canActivate(ctx: ExecutionContext) {
     const req = ctx.switchToHttp().getRequest<Request>();
+    if (req.path === '/health' || req.path === '/ready') return true;
     const rate = this.reflector.getAllAndOverride<{ scope: string; limit: number }>('rate', [ctx.getHandler(), ctx.getClass()]);
     await this.check(`ip:${req.ip}`, 180);
     if (rate) await this.check(`${rate.scope}:ip:${req.ip}`, rate.limit);

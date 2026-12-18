@@ -175,9 +175,9 @@ export class Jobs implements OnApplicationBootstrap, OnModuleDestroy {
   async onApplicationBootstrap() {
     const redis = this.infra.redis;
     if (!redis) return;
-    this.queue = new Queue<Work>('nearnotice', { connection: { ...redis.options, enableOfflineQueue: true } });
+    this.queue = new Queue<Work>('nearnotice', { connection: { ...redis.options, commandTimeout: undefined, enableOfflineQueue: true } });
     this.worker = new Worker<Work>('nearnotice', (job) => this.process(job.data), {
-      connection: { ...redis.options, maxRetriesPerRequest: null, enableOfflineQueue: true },
+      connection: { ...redis.options, commandTimeout: undefined, maxRetriesPerRequest: null, enableOfflineQueue: true },
       concurrency: 2,
     });
     this.queue.on('error', (error) => console.error('Queue connection failed', error.name));

@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { Controller, Get, Module, ValidationPipe } from '@nestjs/common';
+import { Controller, Get, Module, ServiceUnavailableException, ValidationPipe } from '@nestjs/common';
 import { NestFactory, APP_GUARD } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
@@ -17,6 +17,18 @@ import { NoticesModule } from './notices.js';
 
 @Controller()
 class HealthController {
+  constructor(private readonly infra: Infra) {}
+
+  @Get('ready')
+  async ready() {
+    try {
+      await Promise.all([this.infra.pool.query('select 1'), this.infra.redis?.ping()]);
+      return { status: 'ready' };
+    } catch {
+      throw new ServiceUnavailableException();
+    }
+  }
+
   @Get('health')
   health() { return { status: 'ok' }; }
 }
@@ -42,6 +54,7 @@ export async function createApp() {
   app.set('trust proxy', config.get('TRUST_PROXY_HOPS', { infer: true }));
   app.use(pinoHttp({
     logger,
+    customLogLevel: (_, res, err) => err || res.statusCode >= 500 ? 'error' : 'info',
     genReqId: () => randomUUID(),
     serializers: {
       req: (req) => ({ id: req.id, method: req.method }),

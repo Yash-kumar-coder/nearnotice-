@@ -1,3 +1,5 @@
+import { apiUrl } from '../lib/publicFeed';
+import { SupportService } from '../services/supportService';
 import React, { useEffect, useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
@@ -93,15 +95,20 @@ export default function NoticeDetails() {
         let fetchedNotice: PublicNotice | null = null;
 
         // Try public_notices first
-        const { data, error } = await supabase
-          .from('public_notices')
+        const { data } = apiUrl
+          ? await fetch(`${apiUrl}/notices/${encodeURIComponent(id)}`, { credentials: 'omit' }).then(async response => {
+              if (response.status === 404) return { data: null };
+              if (!response.ok) throw new Error('Unable to load notice');
+              return { data: await response.json() as PublicNotice };
+            })
+          : await supabase.from('public_notices')
           .select('*')
           .eq('id', id)
           .maybeSingle();
 
         if (data) {
           fetchedNotice = data as PublicNotice;
-        } else {
+        } else if (!apiUrl || user) {
           // Fallback to notices table directly (e.g. if draft, just created, or view filtered)
           const { data: directData, error: directErr } = await supabase
             .from('notices')
@@ -121,7 +128,7 @@ export default function NoticeDetails() {
         }
 
         // Ensure owner_id and author_name are resolved from notices table
-        if (!fetchedNotice.owner_id || !fetchedNotice.author_name) {
+        if (!apiUrl && (!fetchedNotice.owner_id || !fetchedNotice.author_name)) {
           try {
             const { data: directNotice } = await supabase
               .from('notices')
@@ -165,7 +172,7 @@ export default function NoticeDetails() {
             localStorage.setItem(`nearnotice_owner_name_${user.id}`, myName);
             localStorage.setItem(`nearnotice_post_author_${id}`, myName);
           }
-        } else if (fetchedNotice.owner_id && !fetchedNotice.author_name) {
+        } else if (!apiUrl && fetchedNotice.owner_id && !fetchedNotice.author_name) {
           try {
             const { data: profileRow } = await supabase
               .from('profiles')
@@ -205,14 +212,14 @@ export default function NoticeDetails() {
           sessionStorage.setItem(sessionKey, '1');
           currentViews += 1;
 
-          // Call RPC in background to atomically increment in database
-          supabase
-            .rpc('increment_notice_views', { notice_id: id })
-            .then(({ error: rpcErr }) => {
-              if (rpcErr) {
-                console.warn('[NearNotice] Failed to record view:', rpcErr);
-              }
+          if (apiUrl) {
+            void fetch(`${apiUrl}/notices/${encodeURIComponent(id)}/view`, { method: 'POST', credentials: 'omit' })
+              .catch(() => console.warn('View request failed'));
+          } else {
+            void supabase.rpc('increment_notice_views', { notice_id: id }).then(({ error }) => {
+              if (error) console.warn('View request failed');
             });
+          }
         }
 
         setNotice({
@@ -327,24 +334,12 @@ export default function NoticeDetails() {
     setReportError(null);
 
     try {
-      const { error: insertErr } = await supabase.from('notice_reports').insert({
-        notice_id: notice.id,
-        reporter_id: user?.id || null,
-        reason: reportReason,
-        details: reportDetails.trim() || null,
-      });
-
-      if (insertErr) {
-        console.warn('[NearNotice] Notice report table insert warning:', insertErr);
-      }
+      await SupportService.reportNotice(notice.id, reportReason, reportDetails.trim() || null);
       localStorage.setItem(`nearnotice_reported_${notice.id}`, 'true');
       setIsReported(true);
       setReportSuccess(true);
     } catch (err: unknown) {
-      console.warn('[NearNotice] Report submission exception:', err);
-      localStorage.setItem(`nearnotice_reported_${notice.id}`, 'true');
-      setIsReported(true);
-      setReportSuccess(true);
+      setReportError(err instanceof Error ? err.message : 'Report submission failed.');
     } finally {
       setReporting(false);
     }

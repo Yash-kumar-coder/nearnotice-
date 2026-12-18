@@ -1,3 +1,4 @@
+import { apiUrl } from '../lib/publicFeed';
 import { supabase } from '../lib/supabase';
 
 export type SupportTicketType =
@@ -56,124 +57,50 @@ function getLocalTickets(): SupportTicket[] {
   }
 }
 
-function saveLocalTicket(ticket: SupportTicket) {
-  try {
-    const list = getLocalTickets();
-    const updated = [ticket, ...list.filter((t) => t.id !== ticket.id)];
-    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(updated));
-  } catch {
-    // Ignore storage quota errors
+async function submit(path: string, payload: Record<string, unknown>) {
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session) throw new Error('Please sign in to submit.');
+  if (apiUrl) {
+    const response = await fetch(apiUrl + path, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${session.access_token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) throw new Error('Submission failed. Please try again later.');
+    return response.json();
   }
+  const report = path === '/reports';
+  const { data, error } = report
+    ? await supabase.from('notice_reports').insert({ ...payload, reporter_id: session.user.id })
+    : await supabase.from('support_tickets').insert({ ...payload, user_id: session.user.id }).select('id').single();
+  if (error) throw new Error('Submission failed. Please try again later.');
+  return data;
 }
 
 export class SupportService {
-  /**
-   * Submit a Contact Support request
-   */
-  static async submitContactSupport(payload: CreateContactSupportPayload): Promise<{ success: boolean; id: string }> {
-    const userRes = await supabase.auth.getUser().catch(() => ({ data: { user: null } }));
-    const userId = userRes.data.user?.id || null;
-
-    const row = {
-      type: 'contact_support' as const,
-      name: payload.name.trim(),
-      email: payload.email.trim(),
-      phone: payload.phone?.trim() || null,
-      subject: payload.subject.trim(),
-      message: payload.message.trim(),
-      target_id: null,
-      target_type: null,
-      reason: null,
-      status: 'pending' as const,
-      user_id: userId,
-      admin_notes: null,
-    };
-
-    let generatedId = `ticket-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-
-    try {
-      const { data, error } = await supabase
-        .from('support_tickets')
-        .insert(row)
-        .select('id')
-        .single();
-
-      if (!error && data?.id) {
-        generatedId = data.id;
-      }
-    } catch (err) {
-      console.warn('[NearNotice] support_tickets table insert fallback to local cache:', err);
-    }
-
-    // Always mirror to local cache for instant retrieval & resilience
-    saveLocalTicket({
-      id: generatedId,
-      ...row,
-      created_at: new Date().toISOString(),
-    });
-
-    return { success: true, id: generatedId };
+  static reportNotice(notice_id: string, reason: string, details: string | null) {
+    return submit('/reports', { notice_id, reason, details });
   }
 
-  /**
-   * Submit a Notice or User report
-   */
-  static async submitReport(payload: CreateReportPayload): Promise<{ success: boolean; id: string }> {
-    const userRes = await supabase.auth.getUser().catch(() => ({ data: { user: null } }));
-    const userId = userRes.data.user?.id || null;
-
-    const row = {
-      type: (payload.targetType === 'notice' ? 'report_notice' : 'report_user') as SupportTicketType,
-      name: payload.reporterName?.trim() || null,
-      email: payload.reporterEmail?.trim() || null,
-      phone: payload.reporterPhone?.trim() || null,
-      subject: `Report ${payload.targetType}: ${payload.reason}`,
-      message: payload.details.trim(),
-      target_id: payload.targetId.trim(),
-      target_type: payload.targetType,
-      reason: payload.reason,
-      status: 'pending' as const,
-      user_id: userId,
-      admin_notes: null,
-    };
-
-    let generatedId = `report-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-
-    try {
-      const { data, error } = await supabase
-        .from('support_tickets')
-        .insert(row)
-        .select('id')
-        .single();
-
-      if (!error && data?.id) {
-        generatedId = data.id;
-      }
-
-      // Also submit to legacy notice_reports if it's a notice report and UUID
-      if (payload.targetType === 'notice' && payload.targetId.length > 20) {
-        try {
-          await supabase.from('notice_reports').insert({
-            notice_id: payload.targetId,
-            reporter_id: userId,
-            reason: payload.reason,
-            details: payload.details.trim() || null,
-          });
-        } catch {
-          // Ignore legacy table errors
-        }
-      }
-    } catch (err) {
-      console.warn('[NearNotice] report table insert fallback to local cache:', err);
-    }
-
-    saveLocalTicket({
-      id: generatedId,
-      ...row,
-      created_at: new Date().toISOString(),
+  static async submitContactSupport(payload: CreateContactSupportPayload) {
+    const { id } = await submit('/support/tickets', {
+      type: 'contact_support', name: payload.name.trim(), email: payload.email.trim(),
+      phone: payload.phone?.trim() || undefined, subject: payload.subject.trim(), message: payload.message.trim(),
     });
+    return { success: true, id };
+  }
 
-    return { success: true, id: generatedId };
+  static async submitReport(payload: CreateReportPayload) {
+    const { id } = await submit('/support/tickets', {
+      type: payload.targetType === 'notice' ? 'report_notice' : 'report_user',
+      name: payload.reporterName?.trim() || undefined,
+      email: payload.reporterEmail?.trim() || undefined,
+      phone: payload.reporterPhone?.trim() || undefined,
+      subject: `Report ${payload.targetType}: ${payload.reason}`,
+      message: payload.details.trim(), target_id: payload.targetId.trim(),
+      target_type: payload.targetType, reason: payload.reason,
+    });
+    return { success: true, id };
   }
 
   /**
